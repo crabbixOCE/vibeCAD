@@ -1185,6 +1185,8 @@ set(INPUT_DRIVER_SOURCES
 
 set(GUI_SOURCES
   ${GUI_SOURCES}
+  src/agent/AgentController.cc
+  src/agent/OpenAIClient.cc
   src/openscad_gui.cc
   src/gui/AutoUpdater.cc
   src/gui/CGALWorker.cc
@@ -1215,6 +1217,7 @@ set(GUI_SOURCES
   src/gui/Preferences.cc
   src/gui/PrintInitDialog.cc
   src/gui/PrintService.cc
+  src/gui/VibeChatWidget.cc
   src/gui/ExternalToolInterface.cc
   src/gui/ProgressWidget.cc
   src/gui/RubberBandManager.cc
@@ -1257,6 +1260,8 @@ set(GUI_HEADER_ONLY
 
 # To be added in Source for QtCreator to show them in project tree
 set(GUI_HEADERS
+    src/agent/AgentController.h
+    src/agent/OpenAIClient.h
     src/gui/Animate.h
     src/gui/AppleEvents.h
     src/gui/AutoUpdater.h
@@ -1288,6 +1293,7 @@ set(GUI_HEADERS
     src/gui/Preferences.h
     src/gui/PrintInitDialog.h
     src/gui/PrintService.h
+    src/gui/VibeChatWidget.h
     src/gui/ProgressWidget.h
     src/gui/RubberBandManager.h
     src/gui/QGLView.h
@@ -1335,6 +1341,7 @@ set(GUI_UIS
     src/gui/Preferences.ui
     src/gui/PrintInitDialog.ui
     src/gui/ProgressWidget.ui
+    src/gui/VibeChatWidget.ui
     src/gui/ViewportControl.ui
     src/gui/input/AxisConfigWidget.ui
     src/gui/input/ButtonConfigWidget.ui

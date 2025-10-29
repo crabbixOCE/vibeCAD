@@ -50,6 +50,7 @@ class LibraryInfoDialog;
 class Preferences;
 class ProgressWidget;
 class ThrownTogetherRenderer;
+class AgentController;
 
 #include "core/Tree.h"
 #include "geometry/Geometry.h"
@@ -99,6 +100,7 @@ public:
   Tree tree;
   EditorInterface *activeEditor;
   TabManager *tabManager;
+  AgentController *agentController;
 
   std::shared_ptr<const Geometry> rootGeom;
   std::shared_ptr<Renderer> geomRenderer;

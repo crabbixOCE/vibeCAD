@@ -25,6 +25,7 @@
  */
 
 #include "gui/MainWindow.h"
+#include "agent/AgentController.h"
 
 #include <algorithm>
 #include <cassert>
@@ -272,8 +273,11 @@ std::unique_ptr<ExternalToolInterface> createExternalToolService(print_service_t
 
 MainWindow::MainWindow(const QStringList& filenames) : rubberBandManager(this)
 {
+  agentController = nullptr;
   installEventFilter(this);
   setupUi(this);
+  agentController = new AgentController(this, this);
+  agentController->setChatWidget(this->vibeChatContainer);
 
   consoleUpdater = new QTimer(this);
   consoleUpdater->setSingleShot(true);
@@ -291,7 +295,8 @@ MainWindow::MainWindow(const QStringList& filenames) : rubberBandManager(this)
            {errorLogDock, _("Error-Log"), "view/hideErrorLog"},
            {animateDock, _("Animate"), "view/hideAnimate"},
            {fontListDock, _("Font Lists"), "view/hideFontList"},
-           {viewportControlDock, _("Viewport-Control"), "view/hideViewportControl"}};
+           {viewportControlDock, _("Viewport-Control"), "view/hideViewportControl"},
+           {chatDock, _("Vibe"), "view/hideVibe"}};
 
   this->versionLabel = nullptr;  // must be initialized before calling updateStatusBar()
   updateStatusBar(nullptr);
@@ -3647,6 +3652,7 @@ void MainWindow::consoleOutput(const Message& msgObj)
   } else if (msgObj.group == message_group::Error) {
     ++this->compileErrors;
   }
+  if (agentController) agentController->recordLogMessage(msgObj);
   // FIXME: scad parsing/evaluation should be done on separate thread so as not to block the gui.
   // Then processEvents should no longer be needed here.
   this->processEvents();
@@ -3667,7 +3673,11 @@ void MainWindow::errorLogOutput(const Message& log_msg, void *userdata)
   QMetaObject::invokeMethod(thisp, "errorLogOutput", Q_ARG(Message, log_msg));
 }
 
-void MainWindow::errorLogOutput(const Message& log_msg) { this->errorLogWidget->toErrorLog(log_msg); }
+void MainWindow::errorLogOutput(const Message& log_msg)
+{
+  this->errorLogWidget->toErrorLog(log_msg);
+  if (agentController) agentController->recordLogMessage(log_msg);
+}
 
 void MainWindow::setCurrentOutput()
 {

@@ -205,7 +205,7 @@ int gui(std::vector<std::string>& inputFiles, const std::filesystem::path& origi
     localization_init();
   }
   if (reset_window_settings) {
-    const auto keys = std::array<std::string, 20>{
+    const auto keys = std::array<std::string, 21>{
       "editor/fontfamily",
       "editor/fontsize",
       "advanced/applicationFontSize",
@@ -226,6 +226,7 @@ int gui(std::vector<std::string>& inputFiles, const std::filesystem::path& origi
       "view/hideCustomizer",
       "view/hideFontList",
       "view/hideViewportControl",
+      "view/hideVibe",
     };
     for (const auto& key : keys) {
       settings.remove(QString::fromStdString(key));
