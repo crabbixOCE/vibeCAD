@@ -39,6 +39,57 @@ QString contentFromTextPayload(const QJsonValue& value)
   }
   return object.value(QStringLiteral("text")).toString();
 }
+
+struct ParsedToolCall {
+  QString id;
+  QString name;
+  QJsonValue arguments;
+};
+
+bool decodeToolCallObject(const QJsonObject& object, ParsedToolCall& out)
+{
+  QString id = object.value(QStringLiteral("id")).toString();
+  if (id.isEmpty()) {
+    id = object.value(QStringLiteral("call_id")).toString();
+  }
+  if (id.isEmpty()) {
+    id = object.value(QStringLiteral("tool_call_id")).toString();
+  }
+
+  QString name = object.value(QStringLiteral("name")).toString();
+  QJsonValue arguments = object.value(QStringLiteral("arguments"));
+
+  if (name.isEmpty()) {
+    // Try nested function shape
+    const auto functionObject = object.value(QStringLiteral("function")).toObject();
+    if (!functionObject.isEmpty()) {
+      if (id.isEmpty()) {
+        id = functionObject.value(QStringLiteral("id")).toString();
+      }
+      name = functionObject.value(QStringLiteral("name")).toString();
+      arguments = functionObject.value(QStringLiteral("arguments"));
+    }
+  }
+
+  if (name.isEmpty()) return false;
+
+  if (arguments.isUndefined()) {
+    arguments = QJsonValue();
+  }
+
+  if (id.isEmpty()) return false;
+
+  out = ParsedToolCall{id, name, arguments};
+  return true;
+}
+
+bool decodeToolCallContainer(const QJsonObject& object, ParsedToolCall& out)
+{
+  if (decodeToolCallObject(object, out)) return true;
+  const auto nested = object.value(QStringLiteral("tool_call"));
+  if (nested.isObject() && decodeToolCallObject(nested.toObject(), out)) return true;
+  return false;
+}
 }  // namespace
 
 AgentController::AgentController(MainWindow *mainWindow, QObject *parent)
@@ -192,26 +243,9 @@ void AgentController::handleResponseFinished()
   }
 
   const auto responseObject = document.object();
-  activeResponseId = responseObject.value(QStringLiteral("id")).toString();
 
+  // Handle tool calls (Responses API tool loop)
   if (processFunctionCalls(responseObject)) {
-    reply->deleteLater();
-    return;
-  }
-
-  const auto status = responseObject.value(QStringLiteral("status")).toString();
-
-  if (status == QStringLiteral("requires_action")) {
-    if (!processRequiredAction(responseObject)) {
-      finishCurrentRun();
-    }
-    reply->deleteLater();
-    return;
-  }
-
-  if (status != QStringLiteral("completed")) {
-    failWithError(tr("OpenAI request did not complete (status: %1).").arg(status));
-    finishCurrentRun();
     reply->deleteLater();
     return;
   }
@@ -279,6 +313,8 @@ void AgentController::sendConversationToModel()
   setActiveReply(reply);
 }
 
+// No special tool_outputs field in Responses API; we append developer messages and call create again.
+
 void AgentController::setActiveReply(QNetworkReply *reply)
 {
   if (activeReply && activeReply != reply) {
@@ -293,45 +329,6 @@ void AgentController::setActiveReply(QNetworkReply *reply)
   }
 }
 
-bool AgentController::processRequiredAction(const QJsonObject& responseObject)
-{
-  const auto required = responseObject.value(QStringLiteral("required_action")).toObject();
-  const auto type = required.value(QStringLiteral("type")).toString();
-  if (type != QStringLiteral("submit_tool_outputs")) {
-    failWithError(tr("Unsupported required action: %1").arg(type));
-    return false;
-  }
-
-  const auto payload = required.value(QStringLiteral("submit_tool_outputs")).toObject();
-  const auto calls = payload.value(QStringLiteral("tool_calls")).toArray();
-
-  for (const auto& value : calls) {
-    const auto call = value.toObject();
-    const auto name = call.value(QStringLiteral("name")).toString();
-    if (!name.isEmpty() && chatWidget) {
-      chatWidget->appendToolMessage(name);
-    }
-  }
-
-  QJsonArray outputs;
-  if (!handleToolCalls(calls, outputs)) {
-    return false;
-  }
-
-  if (outputs.isEmpty()) {
-    failWithError(tr("No tool outputs were produced."));
-    return false;
-  }
-
-  auto *reply = client->submitToolOutputs(activeResponseId, outputs);
-  if (!reply) {
-    failWithError(client->missingKeyMessage());
-    return false;
-  }
-  setActiveReply(reply);
-  return true;
-}
-
 bool AgentController::processFunctionCalls(const QJsonObject& responseObject)
 {
   const auto outputArray = responseObject.value(QStringLiteral("output")).toArray();
@@ -340,27 +337,37 @@ bool AgentController::processFunctionCalls(const QJsonObject& responseObject)
   QJsonArray calls;
   for (const auto& value : outputArray) {
     const auto item = value.toObject();
-    if (item.value(QStringLiteral("type")).toString() != QStringLiteral("function_call")) continue;
+    const auto type = item.value(QStringLiteral("type")).toString();
+    if (type != QStringLiteral("tool_call") && type != QStringLiteral("function_call")) continue;
 
-    const QString name = item.value(QStringLiteral("name")).toString();
-    if (name.isEmpty()) continue;
-
-    if (chatWidget) {
-      chatWidget->appendToolMessage(name);
+    ParsedToolCall parsed{};
+    bool decoded = decodeToolCallContainer(item, parsed);
+    if (!decoded) {
+      const auto nested = item.value(QStringLiteral("tool_call")).toObject();
+      if (!nested.isEmpty()) decoded = decodeToolCallContainer(nested, parsed);
     }
+    if (!decoded) continue;
+    if (parsed.id.isEmpty() || parsed.name.isEmpty()) continue;
+
+    if (chatWidget) chatWidget->appendToolMessage(parsed.name);
 
     QJsonObject call{
-      {QStringLiteral("id"), item.value(QStringLiteral("call_id")).toString()},
-      {QStringLiteral("name"), name},
-      {QStringLiteral("arguments"), item.value(QStringLiteral("arguments"))}
+      {QStringLiteral("id"), parsed.id},
+      {QStringLiteral("name"), parsed.name}
     };
+    if (parsed.arguments.isUndefined()) {
+      call.insert(QStringLiteral("arguments"), QJsonValue());
+    } else {
+      call.insert(QStringLiteral("arguments"), parsed.arguments);
+    }
     calls.append(call);
   }
 
-  if (calls.isEmpty()) {
-    return false;
-  }
+  if (calls.isEmpty()) return false;
 
+  // Do not include tool_call content types in input; only append role:"tool" outputs below.
+
+  // Run tools locally and append tool outputs as role: "tool" messages
   QJsonArray outputs;
   if (!handleToolCalls(calls, outputs)) {
     finishCurrentRun();
@@ -373,21 +380,9 @@ bool AgentController::processFunctionCalls(const QJsonObject& responseObject)
     return true;
   }
 
-  const auto responseId = responseObject.value(QStringLiteral("id")).toString();
-  if (responseId.isEmpty()) {
-    failWithError(tr("OpenAI response missing identifier for tool outputs."));
-    finishCurrentRun();
-    return true;
-  }
-
-  auto *reply = client->submitToolOutputs(responseId, outputs);
-  if (!reply) {
-    failWithError(client->missingKeyMessage());
-    finishCurrentRun();
-    return true;
-  }
-
-  setActiveReply(reply);
+  // Ask model to continue with expanded conversation
+  sendConversationToModel();
+  if (!activeReply) finishCurrentRun();
   return true;
 }
 
@@ -427,7 +422,12 @@ bool AgentController::handleToolCalls(const QJsonArray& calls, QJsonArray& outpu
       {QStringLiteral("output"), outputString}
     });
 
-    conversation.append(makeToolMessage(callId, outputString));
+    // Append a developer message containing the tool result as JSON for the model to use.
+    QJsonObject wrapper{{QStringLiteral("tool_call_id"), callId},
+                        {QStringLiteral("tool_name"), name},
+                        {QStringLiteral("output_json"), result}};
+    const auto wrapped = QString::fromUtf8(QJsonDocument(wrapper).toJson(QJsonDocument::Compact));
+    conversation.append(makeToolMessage(wrapped));
 
     if (!errorMessage.isEmpty() && chatWidget) {
       chatWidget->appendErrorMessage(errorMessage);
@@ -757,7 +757,6 @@ void AgentController::failWithError(const QString& message)
 void AgentController::finishCurrentRun()
 {
   running = false;
-  activeResponseId.clear();
   resetStopState();
   setBusy(false);
 }
@@ -776,21 +775,18 @@ QJsonArray AgentController::toolDefinitions() const
   const auto emptyParameters = QJsonObject{
     {QStringLiteral("type"), QStringLiteral("object")},
     {QStringLiteral("properties"), QJsonObject{}},
-    {QStringLiteral("required"), QJsonArray{}}
+    {QStringLiteral("required"), QJsonArray{}},
+    {QStringLiteral("additionalProperties"), false}
   };
 
   const auto makeFunctionTool = [&](const QString& name, const QString& description,
                                    const QJsonObject& parameters) {
-    QJsonObject functionObject{
+    QJsonObject toolObject{
+      {QStringLiteral("type"), QStringLiteral("function")},
       {QStringLiteral("name"), name},
       {QStringLiteral("description"), description},
-      {QStringLiteral("parameters"), parameters}
-    };
-
-    QJsonObject toolObject{
-      {QStringLiteral("name"), name},
-      {QStringLiteral("type"), QStringLiteral("function")},
-      {QStringLiteral("function"), functionObject}
+      {QStringLiteral("parameters"), parameters},
+      {QStringLiteral("strict"), true}
     };
 
     return toolObject;
@@ -813,7 +809,8 @@ QJsonArray AgentController::toolDefinitions() const
             {QStringLiteral("description"), QStringLiteral("Complete SCAD source to write.")}
          }}
        }},
-      {QStringLiteral("required"), QJsonArray{QStringLiteral("new_text")}}
+      {QStringLiteral("required"), QJsonArray{QStringLiteral("new_text")}},
+      {QStringLiteral("additionalProperties"), false}
     }));
 
   tools.append(makeFunctionTool(
@@ -836,11 +833,13 @@ QJsonArray AgentController::toolDefinitions() const
                {QStringLiteral("required"),
                 QJsonArray{QStringLiteral("start_line"), QStringLiteral("start_col"),
                            QStringLiteral("end_line"), QStringLiteral("end_col"),
-                           QStringLiteral("replacement")}}
+                           QStringLiteral("replacement")}},
+                {QStringLiteral("additionalProperties"), false}
              }}
          }}
-       }},
-      {QStringLiteral("required"), QJsonArray{QStringLiteral("edits")}}
+        }},
+      {QStringLiteral("required"), QJsonArray{QStringLiteral("edits")}},
+      {QStringLiteral("additionalProperties"), false}
     }));
 
   tools.append(makeFunctionTool(
@@ -859,7 +858,8 @@ QJsonArray AgentController::toolDefinitions() const
             {QStringLiteral("description"), QStringLiteral("Number of log lines to return.")}
          }}
        }},
-      {QStringLiteral("required"), QJsonArray{}}
+      {QStringLiteral("required"), QJsonArray{QStringLiteral("tail")}},
+      {QStringLiteral("additionalProperties"), false}
     }));
 
   tools.append(makeFunctionTool(
@@ -881,7 +881,8 @@ QJsonArray AgentController::toolDefinitions() const
              QStringLiteral("Optional list of camera angles to capture.")}
          }}
        }},
-      {QStringLiteral("required"), QJsonArray{}}
+      {QStringLiteral("required"), QJsonArray{QStringLiteral("angles")}},
+      {QStringLiteral("additionalProperties"), false}
     }));
 
   return tools;
@@ -902,17 +903,28 @@ QJsonObject AgentController::buildRequestPayload() const
 
 QJsonObject AgentController::makeMessage(const QString& role, const QString& content) const
 {
+  // Use input_text for user/system; output_text for assistant/tool per Responses API types
+  const bool isAssistantLike = (role == QStringLiteral("assistant") || role == QStringLiteral("tool"));
+  QJsonObject contentObject{
+    {QStringLiteral("type"), isAssistantLike ? QStringLiteral("output_text") : QStringLiteral("input_text")},
+    {QStringLiteral("text"), content}
+  };
   return QJsonObject{
     {QStringLiteral("role"), role},
-    {QStringLiteral("content"), content}
+    {QStringLiteral("content"), QJsonArray{contentObject}}
   };
 }
 
-QJsonObject AgentController::makeToolMessage(const QString& toolCallId, const QString& content) const
+QJsonObject AgentController::makeToolMessage(const QString& content) const
 {
-  auto message = makeMessage(QStringLiteral("tool"), content);
-  message.insert(QStringLiteral("tool_call_id"), toolCallId);
-  return message;
+  QJsonObject contentObject{
+    {QStringLiteral("type"), QStringLiteral("input_text")},
+    {QStringLiteral("text"), content}
+  };
+  return QJsonObject{
+    {QStringLiteral("role"), QStringLiteral("developer")},
+    {QStringLiteral("content"), QJsonArray{contentObject}}
+  };
 }
 
 QString AgentController::systemPrompt() const

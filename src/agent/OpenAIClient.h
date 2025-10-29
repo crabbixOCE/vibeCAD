@@ -17,7 +17,6 @@ public:
   bool hasApiKey() const;
   QString missingKeyMessage() const;
   QNetworkReply *createResponse(const QJsonObject& body);
-  QNetworkReply *submitToolOutputs(const QString& responseId, const QJsonArray& toolOutputs);
   QString describeError(QNetworkReply *reply) const;
 
 private:

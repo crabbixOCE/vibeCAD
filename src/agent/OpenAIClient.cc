@@ -38,17 +38,6 @@ QNetworkReply *OpenAIClient::createResponse(const QJsonObject& body)
   return networkAccessManager.post(makeRequest(QString::fromUtf8(kResponsesPath)), data);
 }
 
-QNetworkReply *OpenAIClient::submitToolOutputs(const QString& responseId, const QJsonArray& toolOutputs)
-{
-  if (!hasApiKey()) return nullptr;
-
-  QJsonObject payload{{QStringLiteral("tool_outputs"), toolOutputs}};
-  QJsonDocument doc(payload);
-  const QString path =
-    QStringLiteral("/v1/responses/%1/submit_tool_outputs").arg(responseId);
-  return networkAccessManager.post(makeRequest(path), doc.toJson(QJsonDocument::Compact));
-}
-
 QString OpenAIClient::describeError(QNetworkReply *reply) const
 {
   if (!reply) return tr("OpenAI request failed: unknown error.");

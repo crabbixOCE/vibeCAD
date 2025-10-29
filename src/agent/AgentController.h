@@ -65,7 +65,7 @@ private:
   QJsonArray toolDefinitions() const;
   QJsonObject buildRequestPayload() const;
   QJsonObject makeMessage(const QString& role, const QString& content) const;
-  QJsonObject makeToolMessage(const QString& toolCallId, const QString& content) const;
+  QJsonObject makeToolMessage(const QString& content) const;
   QString systemPrompt() const;
 
   MainWindow *mainWindow;
@@ -76,7 +76,6 @@ private:
   QVector<LogEntry> logBuffer;
   bool running;
   bool userStopRequested;
-  QString activeResponseId;
   bool lastStatusWasError;
 
   static constexpr int kMaxLogEntries = 500;
